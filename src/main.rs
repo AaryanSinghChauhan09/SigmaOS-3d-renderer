@@ -1,164 +1,82 @@
-//! SigmaOS-3d-renderer — CLI over the persistent renderer store.
-//!
-//! Commands:
-//!   renderer add <id> <name> [kind] [detail]
-//!   renderer list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_3D_RENDERER_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/3d-renderer.db`.
+use sigmaos_3d_renderer::*;
+use std::io::Read;
 
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use sigmaos_3d_renderer::{Event, Renderer, ThreeDRenderer};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-3d-renderer: {msg}");
-    ExitCode::FAILURE
-}
-
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-3d-renderer [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 renderer add <id> <name> [kind] [detail]\n\
-         \x20 renderer list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let path = args.get(1).cloned().unwrap_or_else(|| {
+        eprintln!("usage: SigmaOS-3d-renderer <model.obj> [out.ppm] [size]");
+        std::process::exit(2);
+    });
+    let size: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(320);
+    let mut text = String::new();
+    match std::fs::File::open(&path) {
+        Ok(mut f) => {
+            let _ = f.read_to_string(&mut text);
+        }
+        Err(e) => {
+            eprintln!("open {path}: {e}");
+            std::process::exit(1);
+        }
+    }
+    let mesh = parse_obj(&text);
+    println!(
+        "mesh: {} verts {} faces",
+        mesh.verts.len(),
+        mesh.faces.len()
     );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_3D_RENDERER_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/3d-renderer.db"))
+    if let Some((mn, mx)) = bbox(&mesh) {
+        println!("bbox: {:?} .. {:?}", mn, mx);
+    }
+    // simple orthographic-ish render: scale mesh to fit, z = depth
+    let mut r = Rasterizer::new(size, size, [20, 20, 28]);
+    let light = normalize([0.4, 0.6, 0.8]);
+    let cx = size as f32 / 2.0;
+    let scale = (size as f32 * 0.45)
+        / bbox(&mesh)
+            .map(|(mn, mx)| {
+                let mut d = 0.0f32;
+                for i in 0..3 {
+                    d = d.max(mx[i] - mn[i]);
+                }
+                d.max(0.001)
+            })
+            .unwrap_or(1.0);
+    let center: V3 = bbox(&mesh)
+        .map(|(mn, mx)| {
+            [
+                (mn[0] + mx[0]) / 2.0,
+                (mn[1] + mx[1]) / 2.0,
+                (mn[2] + mx[2]) / 2.0,
+            ]
         })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/3d-renderer.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("3d-renderer.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
+        .unwrap_or([0.0; 3]);
+    for face in &mesh.faces {
+        let pts: Vec<V3> = face.iter().map(|(vi, _, _)| mesh.verts[*vi]).collect();
+        let n = face_normal(&pts);
+        if n[2] <= 0.0 {
+            continue;
+        } // backface cull (camera looks -z? we keep +z toward viewer)
+        let base = [180u8, 120, 80];
+        let col = Rasterizer::shade(base, n, light);
+        // project: x,y scaled, z used for depth ordering via zbuf offset
+        let proj: Vec<(f32, f32, f32)> = pts
+            .iter()
+            .map(|p| {
+                let dx = (p[0] - center[0]) * scale;
+                let dy = -(p[1] - center[1]) * scale; // flip y
+                let dz = 1000.0 - (p[2] - center[2]) * scale; // nearer = smaller z
+                (cx + dx, cx + dy, dz)
+            })
+            .collect();
+        // fan-triangulate
+        for i in 1..proj.len() - 1 {
+            r.tri(proj[0], proj[i], proj[i + 1], col);
         }
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match ThreeDRenderer::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "renderer" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_renderer(Renderer {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for it in store.renderers() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("renderers: {}", store.renderer_count());
-            println!("events: {}", store.event_count());
-        }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
+    let out = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| "/tmp/render.ppm".into());
+    std::fs::write(&out, r.to_ppm()).unwrap();
+    println!("wrote {out}");
 }

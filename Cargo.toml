@@ -8,3 +8,7 @@ description = "SigmaOS 3d-renderer component"
 [lib]
 name = "sigmaos_3d_renderer"
 path = "src/lib.rs"
+
+[[bin]]
+name = "SigmaOS-3d-renderer"
+path = "src/main.rs"

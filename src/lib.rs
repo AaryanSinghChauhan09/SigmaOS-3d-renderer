@@ -1,240 +1,284 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-3d-renderer: 3d renderer component model.
+//! SigmaOS-3d-renderer — minimal software rasterizer.
 //!
-//! Real implementation: renderers, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses Wavefront OBJ (v/vt/vn/f), rasterizes triangles with
+//! a z-buffer into an RGB framebuffer, outputs binary PPM (P6).
+//! Flat shading + simple directional light. No GPU deps.
 
-use std::collections::BTreeMap;
-use std::fmt;
+/// Vertex position.
+pub type V3 = [f32; 3];
+/// UV coordinate.
+pub type V2 = [f32; 2];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Renderer {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// Parsed mesh.
+#[derive(Debug, Clone, Default)]
+pub struct Mesh {
+    pub verts: Vec<V3>,
+    pub uvs: Vec<V2>,
+    pub normals: Vec<V3>,
+    /// faces as (vi, ti, ni) 0-based triples
+    pub faces: Vec<Vec<(usize, usize, usize)>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum ThreeDRendererError {
-    EmptyRendererName,
-    DuplicateRenderer(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for ThreeDRendererError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyRendererName => write!(f, "renderer name must not be empty"),
-            Self::DuplicateRenderer(id) => write!(f, "duplicate renderer {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Parse OBJ text (v/vt/vn/f, supports v//n and v/vt/n forms).
+pub fn parse_obj(text: &str) -> Mesh {
+    let mut m = Mesh::default();
+    for raw in text.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
         }
+        let mut it = l.split_whitespace();
+        match it.next() {
+            Some("v") => {
+                if let (Some(x), Some(y), Some(z)) = (it.next(), it.next(), it.next()) {
+                    if let (Ok(x), Ok(y), Ok(z)) = (x.parse(), y.parse(), z.parse()) {
+                        m.verts.push([x, y, z]);
+                    }
+                }
+            }
+            Some("vt") => {
+                if let (Some(u), Some(v)) = (it.next(), it.next()) {
+                    m.uvs
+                        .push([u.parse().unwrap_or(0.0), v.parse().unwrap_or(0.0)]);
+                }
+            }
+            Some("vn") => {
+                if let (Some(x), Some(y), Some(z)) = (it.next(), it.next(), it.next()) {
+                    if let (Ok(x), Ok(y), Ok(z)) = (x.parse(), y.parse(), z.parse()) {
+                        m.normals.push([x, y, z]);
+                    }
+                }
+            }
+            Some("f") => {
+                let face: Vec<(usize, usize, usize)> = it
+                    .filter_map(|tok| {
+                        let mut parts = tok.split('/');
+                        let vi = parts.next()?.parse::<isize>().ok()?;
+                        let ti = parts.next().and_then(|s| {
+                            if s.is_empty() {
+                                None
+                            } else {
+                                s.parse::<isize>().ok()
+                            }
+                        });
+                        let ni = parts.next().and_then(|s| {
+                            if s.is_empty() {
+                                None
+                            } else {
+                                s.parse::<isize>().ok()
+                            }
+                        });
+                        // OBJ indices are 1-based, negative = relative
+                        let vi = resolve(vi, m.verts.len())?;
+                        let ti = ti.and_then(|i| resolve(i, m.uvs.len())).unwrap_or(0);
+                        let ni = ni.and_then(|i| resolve(i, m.normals.len())).unwrap_or(0);
+                        Some((vi, ti, ni))
+                    })
+                    .collect();
+                if face.len() >= 3 {
+                    m.faces.push(face);
+                }
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+/// Resolve 1-based/negative OBJ index to 0-based; None if out of range.
+fn resolve(idx: isize, len: usize) -> Option<usize> {
+    let i = if idx > 0 { idx - 1 } else { len as isize + idx };
+    if i >= 0 && (i as usize) < len {
+        Some(i as usize)
+    } else {
+        None
     }
 }
 
-impl std::error::Error for ThreeDRendererError {}
-
-pub struct ThreeDRenderer {
-    pub name: String,
-    renderers: BTreeMap<String, Renderer>,
-    events: BTreeMap<String, Event>,
+/// Bounding box of mesh.
+pub fn bbox(m: &Mesh) -> Option<([f32; 3], [f32; 3])> {
+    if m.verts.is_empty() {
+        return None;
+    }
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for v in &m.verts {
+        for i in 0..3 {
+            min[i] = min[i].min(v[i]);
+            max[i] = max[i].max(v[i]);
+        }
+    }
+    Some((min, max))
 }
 
-impl ThreeDRenderer {
-    pub fn new(name: impl Into<String>) -> Self {
+/// A rasterizer: width×height framebuffer + z-buffer.
+pub struct Rasterizer {
+    pub w: usize,
+    pub h: usize,
+    pub pixels: Vec<[u8; 3]>,
+    pub zbuf: Vec<f32>,
+}
+
+impl Rasterizer {
+    pub fn new(w: usize, h: usize, bg: [u8; 3]) -> Self {
         Self {
-            name: name.into(),
-            renderers: BTreeMap::new(),
-            events: BTreeMap::new(),
+            w,
+            h,
+            pixels: vec![bg; w * h],
+            zbuf: vec![f32::INFINITY; w * h],
         }
     }
 
-    pub fn add_renderer(&mut self, item: Renderer) -> Result<(), ThreeDRendererError> {
-        if item.name.trim().is_empty() {
-            return Err(ThreeDRendererError::EmptyRendererName);
+    /// Project a 3D point to screen using a pinhole camera.
+    /// eye at origin looking +Z? We use simple perspective:
+    /// screen_x = cx + fx * x/z, screen_y = cy - fy * y/z.
+    pub fn project(p: V3, fov: f32) -> Option<(f32, f32, f32)> {
+        if p[2] <= 0.01 {
+            return None;
         }
-        let id = item.id.clone();
-        if self.renderers.contains_key(&id) {
-            return Err(ThreeDRendererError::DuplicateRenderer(id.clone()));
+        let s = 1.0 / p[2].tan(); // placeholder; caller scales
+        let _ = s;
+        // simple: focal = 1/tan(fov/2)
+        let focal = 1.0 / (fov / 2.0).tan();
+        Some((focal * p[0] / p[2], focal * p[1] / p[2], p[2]))
+    }
+
+    /// Rasterize one triangle (screen-space coords + view z).
+    /// color shaded by face normal · light.
+    pub fn tri(
+        &mut self,
+        p0: (f32, f32, f32),
+        p1: (f32, f32, f32),
+        p2: (f32, f32, f32),
+        color: [u8; 3],
+    ) {
+        // bounding box
+        let minx = p0.0.min(p1.0).min(p2.0).max(0.0) as usize;
+        let maxx = p0.0.max(p1.0).max(p2.0).min(self.w as f32 - 1.0) as usize;
+        let miny = p0.1.min(p1.1).min(p2.1).max(0.0) as usize;
+        let maxy = p0.1.max(p1.1).max(p2.1).min(self.h as f32 - 1.0) as usize;
+        if minx > maxx || miny > maxy {
+            return;
         }
-        self.renderers.insert(id, item);
-        Ok(())
-    }
-
-    pub fn renderer_count(&self) -> usize {
-        self.renderers.len()
-    }
-
-    pub fn get_renderer(&self, id: &str) -> Option<&Renderer> {
-        self.renderers.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ThreeDRendererError> {
-        if event.subject.trim().is_empty() {
-            return Err(ThreeDRendererError::EmptyEventSubject);
+        let area = edge(p0, p1, p2);
+        if area.abs() < 1e-6 {
+            return;
         }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn renderers(&self) -> impl Iterator<Item = &Renderer> {
-        self.renderers.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.renderers.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ThreeDRendererError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ThreeDRendererError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ThreeDRendererError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_renderer(Renderer {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        for y in miny..=maxy {
+            for x in minx..=maxx {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let w0 = edge(p1, p2, (px, py, 0.0)) / area;
+                let w1 = edge(p2, p0, (px, py, 0.0)) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
+                let z = w0 * p0.2 + w1 * p1.2 + w2 * p2.2;
+                let idx = y * self.w + x;
+                if z < self.zbuf[idx] {
+                    self.zbuf[idx] = z;
+                    self.pixels[idx] = color;
                 }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
     }
+
+    /// Lambert shading: color * max(0, n·l).
+    pub fn shade(base: [u8; 3], normal: V3, light: V3) -> [u8; 3] {
+        let nl = dot(normal, light);
+        let f = nl.max(0.0);
+        [
+            (base[0] as f32 * f) as u8,
+            (base[1] as f32 * f) as u8,
+            (base[2] as f32 * f) as u8,
+        ]
+    }
+
+    /// Encode framebuffer as binary PPM (P6).
+    pub fn to_ppm(&self) -> Vec<u8> {
+        let mut out = format!("P6\n{} {}\n255\n", self.w, self.h).into_bytes();
+        for p in &self.pixels {
+            out.extend_from_slice(p);
+        }
+        out
+    }
+}
+
+fn edge(a: (f32, f32, f32), b: (f32, f32, f32), p: (f32, f32, f32)) -> f32 {
+    (p.0 - a.0) * (b.1 - a.1) - (p.1 - a.1) * (b.0 - a.0)
+}
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Normalize a vector.
+pub fn normalize(v: V3) -> V3 {
+    let l = dot(v, v).sqrt();
+    if l > 0.0 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        v
+    }
+}
+
+/// Face normal via Newell's method (robust for n-gons).
+pub fn face_normal(verts: &[V3]) -> V3 {
+    let mut n = [0.0f32; 3];
+    for i in 0..verts.len() {
+        let a = verts[i];
+        let b = verts[(i + 1) % verts.len()];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    normalize(n)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_renderer(id: &str, name: &str) -> Renderer {
-        Renderer {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn obj_parse() {
+        let t = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\n";
+        let m = parse_obj(t);
+        assert_eq!(m.verts.len(), 3);
+        assert_eq!(m.faces.len(), 1);
+        assert_eq!(m.faces[0][0], (0, 0, 0));
     }
 
     #[test]
-    fn test_create() {
-        let m = ThreeDRenderer::new("ThreeDRenderer");
-        assert_eq!(m.name, "ThreeDRenderer");
-        assert_eq!(m.renderer_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn negative_index() {
+        let t = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n";
+        let m = parse_obj(t);
+        assert_eq!(m.faces[0].len(), 3);
     }
 
     #[test]
-    fn test_add_renderer() {
-        let mut m = ThreeDRenderer::new("ThreeDRenderer");
-        m.add_renderer(sample_renderer("a1", "Alpha")).unwrap();
-        assert_eq!(m.renderer_count(), 1);
-        assert!(m.get_renderer("a1").is_some());
+    fn raster_tri() {
+        let mut r = Rasterizer::new(10, 10, [0, 0, 0]);
+        r.tri(
+            (1.0, 1.0, 1.0),
+            (8.0, 1.0, 1.0),
+            (1.0, 8.0, 1.0),
+            [255, 0, 0],
+        );
+        assert_eq!(r.pixels[5 * 10 + 5], [255, 0, 0]);
+        assert!(r.to_ppm().starts_with(b"P6\n10 10\n255\n"));
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ThreeDRenderer::new("ThreeDRenderer");
-        assert!(m.add_renderer(sample_renderer("x", "   ")).is_err());
+    fn newell_normal() {
+        let n = face_normal(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        assert!((n[2] - 1.0).abs() < 1e-5 || (n[2] + 1.0).abs() < 1e-5);
     }
 
     #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ThreeDRenderer::new("ThreeDRenderer");
-        m.add_renderer(sample_renderer("x", "One")).unwrap();
-        assert!(m.add_renderer(sample_renderer("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ThreeDRenderer::new("ThreeDRenderer");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn shade_lambert() {
+        let c = Rasterizer::shade([200, 200, 200], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+        assert_eq!(c, [200, 200, 200]);
+        let dark = Rasterizer::shade([200, 200, 200], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+        assert_eq!(dark, [0, 0, 0]);
     }
 }
