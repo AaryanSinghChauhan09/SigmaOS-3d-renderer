@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use sigmaos_3d_renderer::*;
 use std::io::Read;
 

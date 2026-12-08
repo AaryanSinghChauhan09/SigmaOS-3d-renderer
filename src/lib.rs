@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-3d-renderer — minimal software rasterizer.
 //!
 //! Parses Wavefront OBJ (v/vt/vn/f), rasterizes triangles with
