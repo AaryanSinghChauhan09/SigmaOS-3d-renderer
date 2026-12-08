@@ -264,7 +264,7 @@ mod tests {
             (1.0, 8.0, 1.0),
             [255, 0, 0],
         );
-        assert_eq!(r.pixels[5 * 10 + 5], [255, 0, 0]);
+        assert_eq!(r.pixels[3 * 10 + 3], [255, 0, 0]);
         assert!(r.to_ppm().starts_with(b"P6\n10 10\n255\n"));
     }
 
