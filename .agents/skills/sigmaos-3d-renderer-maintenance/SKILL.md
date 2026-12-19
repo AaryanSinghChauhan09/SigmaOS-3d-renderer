@@ -1,6 +1,6 @@
 ---
 name: sigmaos-3d-renderer-maintenance
-description: Maintain SigmaOS-3d-renderer (system): 3D renderer component for SigmaOS
+description: "Maintain SigmaOS-3d-renderer (system): 3D renderer component for SigmaOS"
 ---
 
 # SigmaOS-3d-renderer Maintenance & Parity Skill
