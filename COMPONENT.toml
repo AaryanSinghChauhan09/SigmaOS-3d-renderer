@@ -7,7 +7,7 @@ description = "minimal software rasterizer"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-3d-renderer", "sigmaos-3d-renderer"]
 depends_on = ["SigmaOS-system"]
 
 [maturity]
