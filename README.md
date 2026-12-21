@@ -4,7 +4,7 @@
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~368 non-empty LOC
 - **Tests:** `tests/` present
-- **Provides:** `component`
+- **Provides:** `SigmaOS-3d-renderer`, `sigmaos-3d-renderer`
 - **Depends on:** `SigmaOS-system`
 
 ## CLI
