@@ -1,6 +1,6 @@
 # SigmaOS-3d-renderer Component Wiki
 
-3D renderer component for SigmaOS
+minimal software rasterizer
 
 ## Overview
 
