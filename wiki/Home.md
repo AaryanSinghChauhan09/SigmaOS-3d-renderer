@@ -4,7 +4,7 @@
 
 ## Overview
 
-`SigmaOS-3d-renderer` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-3d-renderer` — minimal software rasterizer. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
