@@ -6,7 +6,7 @@ minimal software rasterizer
 
 SigmaOS-3d-renderer is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** beta
 
-**Provides:** `component`
+**Provides:** `SigmaOS-3d-renderer`, `sigmaos-3d-renderer`
 
 **Depends on:** `SigmaOS-system`
 
