@@ -3,7 +3,7 @@ name = "SigmaOS-3d-renderer"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "3D renderer component for SigmaOS"
+description = "minimal software rasterizer"
 upstream = []
 
 [contract]
