@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** 3D renderer component for SigmaOS
+- **Description:** minimal software rasterizer
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-3d-renderer` · Version `0.1.0` · Kind `common_lib` · Category `Developer Tools`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** Yes

@@ -1,6 +1,6 @@
 # SigmaOS-3d-renderer
 
-- **Description:** 3D renderer component for SigmaOS
+- **Description:** minimal software rasterizer
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~368 non-empty LOC
 - **Tests:** `tests/` present
