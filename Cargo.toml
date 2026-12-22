@@ -3,7 +3,7 @@ name = "SigmaOS-3d-renderer"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS 3d-renderer component"
+description = "minimal software rasterizer"
 
 [lib]
 name = "sigmaos_3d_renderer"
