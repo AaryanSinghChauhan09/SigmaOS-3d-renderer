@@ -20,8 +20,8 @@ Use this skill whenever modifying `SigmaOS-3d-renderer` code, tests, manifests, 
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
 | **Tier** | Tier 2 |
-| **Provides** | "sigma3d" |
-| **Depends on** | None declared |
+| **Provides** | "SigmaOS-3d-renderer", "sigmaos-3d-renderer" |
+| **Depends on** | "SigmaOS-system" |
 
 ## 2. Current Status
 
