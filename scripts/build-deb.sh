@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: minimal software rasterizer
- minimal software rasterizer
+ SigmaOS component: minimal software rasterizer
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
