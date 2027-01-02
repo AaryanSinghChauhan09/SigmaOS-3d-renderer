@@ -2,6 +2,7 @@
 
 - [Home](Home.md)
 - [3d-renderer_Wiki](3d-renderer_Wiki.md) — SigmaOS-3d-renderer Component Wiki
+- [Development-Plan](Development-Plan.md) — SigmaOS-3d-renderer — Development Plan
 
 ## Fleet
 
